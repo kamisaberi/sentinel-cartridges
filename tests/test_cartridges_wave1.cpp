@@ -1,5 +1,4 @@
 #include "cartridge_wire.hpp"
-
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -7,16 +6,9 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
-#include <string>
 #include <vector>
 
-#define REQUIRE(cond)                                                              \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::cerr << "[FAIL] Line " << __LINE__ << ": " #cond << std::endl;   \
-            return 1;                                                              \
-        }                                                                          \
-    } while (0)
+#define REQUIRE(cond) do { if (!(cond)) { std::cerr << "[FAIL] Line " << __LINE__ << ": " #cond << std::endl; return 1; } } while (0)
 
 namespace {
 std::vector<uint8_t> make_frame(uint16_t pillar_id, std::initializer_list<double> params) {
@@ -27,57 +19,37 @@ std::vector<uint8_t> make_frame(uint16_t pillar_id, std::initializer_list<double
     std::memcpy(buf.data() + 4, &pillar_id, 2);
     std::memcpy(buf.data() + 8, &count, 4);
     size_t off = 12;
-    for (double v : params) {
-        std::memcpy(buf.data() + off, &v, sizeof(double));
-        off += sizeof(double);
-    }
+    for (double v : params) { std::memcpy(buf.data() + off, &v, sizeof(double)); off += sizeof(double); }
     return buf;
 }
 
 const SentinelPluginDescriptor* open_plugin(const char* path, void*& handle) {
     handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        std::cerr << "[FAIL] dlopen failed for " << path << ": " << dlerror() << "\n";
-        return nullptr;
-    }
+    if (!handle) { std::cerr << "[FAIL] dlopen failed for " << path << ": " << dlerror() << "\n"; return nullptr; }
     using Fn = const SentinelPluginDescriptor* (*)(void);
     auto fn = reinterpret_cast<Fn>(dlsym(handle, "sentinel_plugin_get_descriptor"));
     return fn ? fn() : nullptr;
 }
 
 bool check_case(const SentinelPluginDescriptor* d, uint16_t pid,
-                std::initializer_list<double> safe_p,
-                std::initializer_list<double> bad_p) {
+                std::initializer_list<double> safe_p, std::initializer_list<double> bad_p) {
     auto f_ok = make_frame(pid, safe_p);
     SentinelRawPacket p_ok{f_ok.data(), f_ok.size(), 0, 0, 0, 0, 0};
-    if (d->dissect_fn(&p_ok).verdict != SENTINEL_VERDICT_PASS) {
-        std::cerr << "[FAIL] Expected PASS for P" << pid << "\n";
-        return false;
-    }
+    if (d->dissect_fn(&p_ok).verdict != SENTINEL_VERDICT_PASS) return false;
     auto f_bad = make_frame(pid, bad_p);
     SentinelRawPacket p_bad{f_bad.data(), f_bad.size(), 0, 0, 0, 0, 0};
-    if (d->dissect_fn(&p_bad).verdict != SENTINEL_VERDICT_KERNEL_DROP) {
-        std::cerr << "[FAIL] Expected DROP for P" << pid << "\n";
-        return false;
-    }
-    // NaN check on first param
-    if (safe_p.size() > 0) {
-        std::vector<double> nan_v(safe_p);
-        nan_v[0] = std::numeric_limits<double>::quiet_NaN();
-        std::vector<uint8_t> f_nan(12U + nan_v.size() * sizeof(double), 0U);
-        const uint32_t magic = sentinel::cartridges::kCartridgeMagic;
-        const uint32_t count = static_cast<uint32_t>(nan_v.size());
-        std::memcpy(f_nan.data(), &magic, 4);
-        std::memcpy(f_nan.data() + 4, &pid, 2);
-        std::memcpy(f_nan.data() + 8, &count, 4);
-        std::memcpy(f_nan.data() + 12, nan_v.data(), nan_v.size() * sizeof(double));
-        SentinelRawPacket p_nan{f_nan.data(), f_nan.size(), 0, 0, 0, 0, 0};
-        if (d->dissect_fn(&p_nan).verdict != SENTINEL_VERDICT_KERNEL_DROP) {
-            std::cerr << "[FAIL] Expected NaN DROP for P" << pid << "\n";
-            return false;
-        }
-    }
-    return true;
+    if (d->dissect_fn(&p_bad).verdict != SENTINEL_VERDICT_KERNEL_DROP) return false;
+    std::vector<double> nan_v(safe_p);
+    nan_v[0] = std::numeric_limits<double>::quiet_NaN();
+    std::vector<uint8_t> f_nan(12U + nan_v.size() * sizeof(double), 0U);
+    const uint32_t magic = sentinel::cartridges::kCartridgeMagic;
+    const uint32_t count = static_cast<uint32_t>(nan_v.size());
+    std::memcpy(f_nan.data(), &magic, 4);
+    std::memcpy(f_nan.data() + 4, &pid, 2);
+    std::memcpy(f_nan.data() + 8, &count, 4);
+    std::memcpy(f_nan.data() + 12, nan_v.data(), nan_v.size() * sizeof(double));
+    SentinelRawPacket p_nan{f_nan.data(), f_nan.size(), 0, 0, 0, 0, 0};
+    return d->dissect_fn(&p_nan).verdict == SENTINEL_VERDICT_KERNEL_DROP;
 }
 
 double bench_plugin(const SentinelPluginDescriptor* d, const std::vector<uint8_t>& frame) {
@@ -97,11 +69,8 @@ int main() {
     auto* d_eng  = open_plugin(CARTRIDGE_ENG_PATH, h_eng);
     auto* d_aero = open_plugin(CARTRIDGE_AERO_PATH, h_aero);
     REQUIRE(d_ctf && d_eng && d_aero);
-    REQUIRE(d_ctf->init_fn(nullptr) == 0);
-    REQUIRE(d_eng->init_fn(nullptr) == 0);
-    REQUIRE(d_aero->init_fn(nullptr) == 0);
+    REQUIRE(d_ctf->init_fn(nullptr) == 0 && d_eng->init_fn(nullptr) == 0 && d_aero->init_fn(nullptr) == 0);
 
-    // Core Trust Formal (8 Pillars)
     REQUIRE(check_case(d_ctf, 6,   {1, 1, 1}, {1, 0, 1}));
     REQUIRE(check_case(d_ctf, 7,   {1.5, 42.0}, {-0.2, 42.0}));
     REQUIRE(check_case(d_ctf, 9,   {1.2, 0, 0}, {1.2, 1, 0}));
@@ -111,7 +80,6 @@ int main() {
     REQUIRE(check_case(d_ctf, 50,  {2.0, 0.0, 0.0, 1.0, 5.0}, {12.0, 0.0, 0.0, 1.0, 5.0}));
     REQUIRE(check_case(d_ctf, 100, {1, 1, 1}, {1, 0, 1}));
 
-    // Energy & Nuclear (11 Pillars)
     REQUIRE(check_case(d_eng, 23, {3.2, 0.002}, {1.5, 0.002}));
     REQUIRE(check_case(d_eng, 37, {1e7, 650.0}, {1e3, 650.0}));
     REQUIRE(check_case(d_eng, 52, {850.0, 20.0}, {1300.0, 20.0}));
@@ -124,7 +92,6 @@ int main() {
     REQUIRE(check_case(d_eng, 77, {30.0, 1.0}, {30.0, 2.5}));
     REQUIRE(check_case(d_eng, 78, {8.5, 0.01}, {5.0, 0.01}));
 
-    // Aerospace & Orbital (21 Pillars)
     REQUIRE(check_case(d_aero, 13, {4, 1, 3}, {4, 1, 2}));
     REQUIRE(check_case(d_aero, 19, {2.1}, {12.0}));
     REQUIRE(check_case(d_aero, 20, {8.0, 20.0}, {22.0, 20.0}));
@@ -147,12 +114,22 @@ int main() {
     REQUIRE(check_case(d_aero, 82, {0.03, 2.0}, {0.15, 2.0}));
     REQUIRE(check_case(d_aero, 83, {25.0, 5.0}, {65.0, 5.0}));
 
-    // Unknown pillar ID fails closed
-    auto unk = make_frame(99, {1.0});
-    SentinelRawPacket p_unk{unk.data(), unk.size(), 0, 0, 0, 0, 0};
-    REQUIRE(d_ctf->dissect_fn(&p_unk).verdict == SENTINEL_VERDICT_KERNEL_DROP);
+    // Cooperative pass-through: foreign pillar P99 passes through CTF; foreign Modbus passes through all
+    auto foreign_p99 = make_frame(99, {3.2});
+    SentinelRawPacket p_p99{foreign_p99.data(), foreign_p99.size(), 0, 0, 0, 0, 0};
+    REQUIRE(d_ctf->dissect_fn(&p_p99).verdict == SENTINEL_VERDICT_PASS);
 
-    // 100k-frame latency SLAs (< 120 ns)
+    const uint8_t modbus[12] = {0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x03};
+    SentinelRawPacket p_mb{modbus, sizeof(modbus), 0, 0, 0x0800, 6, 0};
+    REQUIRE(d_ctf->dissect_fn(&p_mb).verdict == SENTINEL_VERDICT_PASS);
+    REQUIRE(d_eng->dissect_fn(&p_mb).verdict == SENTINEL_VERDICT_PASS);
+    REQUIRE(d_aero->dissect_fn(&p_mb).verdict == SENTINEL_VERDICT_PASS);
+
+    // Malformed CART frame (pillar_id = 101) fails closed
+    auto bad_id = make_frame(101, {1.0});
+    SentinelRawPacket p_bad_id{bad_id.data(), bad_id.size(), 0, 0, 0, 0, 0};
+    REQUIRE(d_ctf->dissect_fn(&p_bad_id).verdict == SENTINEL_VERDICT_KERNEL_DROP);
+
     const double lat_ctf  = bench_plugin(d_ctf,  make_frame(7,  {1.5, 42.0}));
     const double lat_eng  = bench_plugin(d_eng,  make_frame(67, {12.0}));
     const double lat_aero = bench_plugin(d_aero, make_frame(19, {2.1}));
@@ -162,7 +139,7 @@ int main() {
     d_eng->shutdown_fn();  dlclose(h_eng);
     d_aero->shutdown_fn(); dlclose(h_aero);
 
-    std::cout << "[PASS] Wave 1 Cartridges (40/40 Pillars): ctf=" << lat_ctf
+    std::cout << "[PASS] Wave 1 Cartridges (40/40 + cooperative pass-through): ctf=" << lat_ctf
               << " ns | energy=" << lat_eng << " ns | aero=" << lat_aero << " ns (<120 ns SLA)\n";
     return 0;
 }
